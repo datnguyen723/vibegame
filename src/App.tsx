@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { Download, Heart, LogOut, Play, Search } from 'lucide-react';
-import type { AuthStatusResponse, GameComment, GameRecord } from './types';
+import type { AuthStatusResponse, GameCategory, GameComment, GameRecord } from './types';
 import { auth, signInWithGoogle, signOutPlayer } from './firebase';
 import { formatNumber, formatShortDate } from './utils/format';
 import { GameCover } from './components/GameCover';
@@ -30,6 +30,7 @@ export default function App() {
   const [loadError, setLoadError] = useState('');
 
   const [platformFilter, setPlatformFilter] = useState<PlatformFilter>('all');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | 'recommended' | GameCategory>('all');
   const [query, setQuery] = useState('');
 
   const [activeGameId, setActiveGameId] = useState<string | null>(null);
@@ -47,6 +48,7 @@ export default function App() {
   const [authToken, setAuthToken] = useState('');
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse>({
     configured: false,
+    hasUsername: false,
     usesEnvPasscode: false,
     authenticated: false,
   });
@@ -126,18 +128,26 @@ export default function App() {
     [games, activeGameId]
   );
 
+  const categories = useMemo(() => {
+    const present = new Set<GameCategory>();
+    games.forEach((g) => present.add(g.category));
+    return Array.from(present);
+  }, [games]);
+
   const filteredGames = useMemo(() => {
     const q = query.trim().toLowerCase();
     return games.filter((g) => {
       if (platformFilter === 'web' && !g.htmlFile) return false;
       if (platformFilter === 'pc' && !g.exeFile && !g.externalDownloadUrl) return false;
+      if (categoryFilter === 'recommended' && !g.featured) return false;
+      if (categoryFilter !== 'all' && categoryFilter !== 'recommended' && g.category !== categoryFilter) return false;
       if (q) {
         const hay = `${g.title} ${g.summary} ${g.category}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [games, platformFilter, query]);
+  }, [games, platformFilter, categoryFilter, query]);
 
   const handlePlayCounted = useCallback((gameId: string, plays: number) => {
     setGames((prev) => prev.map((g) => (g.id === gameId ? { ...g, plays } : g)));
@@ -339,18 +349,58 @@ export default function App() {
           </div>
         </section>
 
-        {/* Game Grid */}
+        {/* Game List + Category & Recommended Filter Bar */}
         <section className="max-w-6xl mx-auto px-4 sm:px-6 pb-16">
+          <div className="flex flex-wrap items-center gap-2 mb-6 pb-4 border-b border-[#E5E7EB]">
+            <button
+              type="button"
+              onClick={() => setCategoryFilter('all')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                categoryFilter === 'all'
+                  ? 'bg-[#111827] text-white'
+                  : 'bg-white text-[#4B5563] border border-[#E5E7EB] hover:text-[#111827] hover:border-[#CBD5E1]'
+              }`}
+            >
+              Tất cả thể loại
+            </button>
+            <button
+              type="button"
+              onClick={() => setCategoryFilter('recommended')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                categoryFilter === 'recommended'
+                  ? 'bg-[#2563EB] text-white'
+                  : 'bg-white text-[#2563EB] border border-[#BFDBFE] hover:bg-[#EFF6FF]'
+              }`}
+            >
+              Đề xuất
+            </button>
+            {categories.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategoryFilter(cat)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  categoryFilter === cat
+                    ? 'bg-[#111827] text-white'
+                    : 'bg-white text-[#4B5563] border border-[#E5E7EB] hover:text-[#111827] hover:border-[#CBD5E1]'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+
           {loading ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-              {[1, 2, 3].map((n) => (
-                <div key={n} className="rounded-2xl border border-[#E5E7EB] bg-white overflow-hidden animate-pulse">
-                  <div className="aspect-[4/3] bg-[#F1F5F9]" />
-                  <div className="p-5 space-y-3">
-                    <div className="h-3 w-24 bg-[#F1F5F9] rounded" />
-                    <div className="h-5 w-44 bg-[#F1F5F9] rounded" />
-                    <div className="h-4 w-full bg-[#F1F5F9] rounded" />
+            <div className="bg-white border border-[#E5E7EB] rounded-2xl divide-y divide-[#F1F5F9] overflow-hidden">
+              {[1, 2, 3, 4].map((n) => (
+                <div key={n} className="p-3 sm:px-4 sm:py-3 flex items-center gap-3.5 animate-pulse">
+                  <div className="w-16 sm:w-20 aspect-[4/3] rounded-lg bg-[#F1F5F9] shrink-0" />
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div className="h-3 w-36 bg-[#F1F5F9] rounded" />
+                    <div className="h-4 w-48 bg-[#F1F5F9] rounded" />
+                    <div className="h-3 w-64 max-w-full bg-[#F1F5F9] rounded" />
                   </div>
+                  <div className="h-8 w-20 bg-[#F1F5F9] rounded-lg shrink-0" />
                 </div>
               ))}
             </div>
@@ -373,6 +423,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setPlatformFilter('all');
+                    setCategoryFilter('all');
                     setQuery('');
                   }}
                   className="px-4 py-2 text-xs font-medium text-[#374151] bg-[#F3F4F6] hover:bg-[#E5E7EB] rounded-lg cursor-pointer"
@@ -389,82 +440,91 @@ export default function App() {
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="bg-white border border-[#E5E7EB] rounded-2xl divide-y divide-[#F1F5F9] overflow-hidden">
               {filteredGames.map((game) => {
                 const liked = likedIds.has(game.id);
 
                 return (
                   <article
                     key={game.id}
-                    className="group rounded-2xl border border-[#E5E7EB] bg-white hover:border-[#CBD5E1] transition-colors overflow-hidden flex flex-col"
+                    className="group p-3 sm:px-4 sm:py-3 flex items-center gap-3.5 hover:bg-[#F8FAFC] transition-colors"
                   >
                     <button
                       type="button"
                       onClick={() => setActiveGameId(game.id)}
-                      className="relative aspect-[4/3] w-full overflow-hidden bg-[#F1F5F9] text-left cursor-pointer"
+                      className="relative w-16 sm:w-20 aspect-[4/3] rounded-lg overflow-hidden bg-[#F1F5F9] shrink-0 cursor-pointer"
+                      aria-label={`Mở ${game.title}`}
                     >
                       <GameCover
                         src={game.coverUrl}
                         alt={game.title}
                         themeId={game.coverTheme}
-                        className="transition-transform duration-300 ease-out group-hover:scale-[1.03]"
+                        className="transition-transform duration-200 ease-out group-hover:scale-[1.04]"
                       />
                     </button>
 
-                    <div className="p-5 flex-1 flex flex-col">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#6B7280]">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0 text-[11px] text-[#6B7280]">
                         <span>{game.category}</span>
+                        {game.featured && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-[#2563EB] font-medium">Đề xuất</span>
+                          </>
+                        )}
                         <span aria-hidden="true">·</span>
                         <span className="font-mono">v{game.version || '1.0'}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="tabular-nums">{formatShortDate(game.updatedAt || game.createdAt)}</span>
+                        <span aria-hidden="true" className="hidden sm:inline">·</span>
+                        <span className="hidden sm:inline tabular-nums">
+                          {formatShortDate(game.updatedAt || game.createdAt)}
+                        </span>
                       </div>
 
-                      <h2 className="font-display text-lg font-bold text-[#111827] mt-1 leading-snug">
+                      <h2 className="font-display text-sm sm:text-base font-bold text-[#111827] leading-snug truncate mt-0.5">
                         <button
                           type="button"
                           onClick={() => setActiveGameId(game.id)}
-                          className="text-left hover:text-[#2563EB] transition-colors cursor-pointer"
+                          className="text-left hover:text-[#2563EB] transition-colors cursor-pointer truncate max-w-full"
                         >
                           {game.title}
                         </button>
                       </h2>
 
-                      <p className="text-sm text-[#4B5563] leading-relaxed mt-1.5 line-clamp-2 flex-1">
+                      <p className="text-xs text-[#64748B] truncate mt-0.5">
                         {game.summary}
                       </p>
+                    </div>
 
-                      <div className="mt-4 pt-3.5 border-t border-[#F1F5F9] flex items-center justify-between gap-3">
-                        <button
-                          type="button"
-                          onClick={() => setActiveGameId(game.id)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors whitespace-nowrap cursor-pointer"
-                        >
-                          {game.htmlFile ? (
-                            <>
-                              <Play className="w-3.5 h-3.5 fill-current" />
-                              <span>Chơi ngay</span>
-                            </>
-                          ) : (
-                            <>
-                              <Download className="w-3.5 h-3.5" />
-                              <span>Tải .exe</span>
-                            </>
-                          )}
-                        </button>
+                    <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleLike(game.id)}
+                        className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                          liked ? 'text-[#2563EB]' : 'text-[#6B7280] hover:text-[#111827]'
+                        }`}
+                        aria-label={`Thích ${game.title}`}
+                      >
+                        <Heart className={`w-3.5 h-3.5 ${liked ? 'fill-current' : ''}`} />
+                        <span className="tabular-nums">{formatNumber(game.likes)}</span>
+                      </button>
 
-                        <button
-                          type="button"
-                          onClick={() => handleToggleLike(game.id)}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
-                            liked ? 'text-[#2563EB]' : 'text-[#6B7280] hover:text-[#111827]'
-                          }`}
-                          aria-label={`Thích ${game.title}`}
-                        >
-                          <Heart className={`w-3.5 h-3.5 ${liked ? 'fill-current' : ''}`} />
-                          <span className="tabular-nums">{formatNumber(game.likes)}</span>
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveGameId(game.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {game.htmlFile ? (
+                          <>
+                            <Play className="w-3 h-3 fill-current" />
+                            <span>Chơi</span>
+                          </>
+                        ) : (
+                          <>
+                            <Download className="w-3 h-3" />
+                            <span>Tải .exe</span>
+                          </>
+                        )}
+                      </button>
                     </div>
                   </article>
                 );
@@ -535,9 +595,15 @@ export default function App() {
           token={authToken}
           games={games}
           onClose={() => setStudioOpen(false)}
-          onAuthenticated={(newToken) => {
+          onAuthenticated={(newToken, username) => {
             setAuthToken(newToken);
-            setAuthStatus((prev) => ({ ...prev, configured: true, authenticated: true }));
+            setAuthStatus((prev) => ({
+              ...prev,
+              configured: true,
+              hasUsername: true,
+              authenticated: true,
+              username,
+            }));
           }}
           onLogout={() => {
             setAuthToken('');

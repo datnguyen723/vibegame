@@ -29,7 +29,7 @@ interface CreatorStudioModalProps {
   token: string;
   games: GameRecord[];
   onClose: () => void;
-  onAuthenticated: (token: string) => void;
+  onAuthenticated: (token: string, username?: string) => void;
   onLogout: () => void;
   onGamesChanged: () => Promise<void>;
   onPreviewGame: (game: GameRecord) => void;
@@ -45,6 +45,7 @@ export function CreatorStudioModal({
   onGamesChanged,
   onPreviewGame,
 }: CreatorStudioModalProps) {
+  const [username, setUsername] = useState('');
   const [passcode, setPasscode] = useState('');
   const [confirmPasscode, setConfirmPasscode] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
@@ -118,6 +119,11 @@ export function CreatorStudioModal({
 
   const handleSetup = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanUser = username.trim();
+    if (cleanUser.length < 3 || !/^[a-zA-Z0-9_.\-@]+$/.test(cleanUser)) {
+      setAuthError('Tài khoản cần 3–40 ký tự (chữ, số, ., _, -, @).');
+      return;
+    }
     if (passcode.trim().length < 6) {
       setAuthError('Mật khẩu cần tối thiểu 6 ký tự.');
       return;
@@ -132,14 +138,15 @@ export function CreatorStudioModal({
       const res = await fetch('/api/auth/setup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: passcode.trim() }),
+        body: JSON.stringify({ username: cleanUser, passcode: passcode.trim() }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setAuthError(data?.error || 'Không thể thiết lập mật khẩu.');
+        setAuthError(data?.error || 'Không thể thiết lập tài khoản.');
         return;
       }
-      onAuthenticated(data.token);
+      onAuthenticated(data.token, data.username || cleanUser);
+      setUsername('');
       setPasscode('');
       setConfirmPasscode('');
     } catch {
@@ -151,8 +158,9 @@ export function CreatorStudioModal({
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!passcode.trim()) {
-      setAuthError('Vui lòng nhập mật khẩu quản trị.');
+    const cleanUser = username.trim();
+    if (!cleanUser || !passcode.trim()) {
+      setAuthError('Vui lòng nhập đầy đủ tài khoản và mật khẩu.');
       return;
     }
     setAuthLoading(true);
@@ -161,14 +169,15 @@ export function CreatorStudioModal({
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: passcode.trim() }),
+        body: JSON.stringify({ username: cleanUser, passcode: passcode.trim() }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setAuthError(data?.error || 'Mật khẩu không chính xác.');
+        setAuthError(data?.error || 'Tài khoản hoặc mật khẩu không chính xác.');
         return;
       }
-      onAuthenticated(data.token);
+      onAuthenticated(data.token, data.username || cleanUser);
+      setUsername('');
       setPasscode('');
     } catch {
       setAuthError('Lỗi kết nối tới máy chủ.');
@@ -281,13 +290,15 @@ export function CreatorStudioModal({
                 {!token
                   ? authStatus.configured
                     ? 'Đăng nhập quản trị'
-                    : 'Tạo mật khẩu quản trị'
+                    : 'Tạo tài khoản quản trị'
                   : 'Đăng & quản lý game'}
               </h2>
               <p className="text-xs text-[#6B7280] mt-0.5">
                 {!token
-                  ? 'Đăng nhập để tải game lên hoặc chỉnh sửa.'
-                  : 'Tải lên file .html hoặc .exe.'}
+                  ? 'Nhập tài khoản và mật khẩu quản trị.'
+                  : authStatus.username
+                    ? `Đang đăng nhập: ${authStatus.username}`
+                    : 'Tải lên file .html hoặc .exe.'}
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -320,12 +331,23 @@ export function CreatorStudioModal({
 
               {!authStatus.configured ? (
                 <form onSubmit={handleSetup} className="space-y-4">
-                  <p className="text-sm text-[#4B5563] leading-relaxed">
-                    Lần đầu đăng nhập — hãy tự tạo mật khẩu quản trị riêng (tối thiểu 6 ký tự) để bảo vệ trang đăng game.
-                  </p>
                   <div>
                     <label className="block text-xs font-medium text-[#374151] mb-1.5">
-                      Mật khẩu mới
+                      Tài khoản
+                    </label>
+                    <input
+                      type="text"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      autoComplete="username"
+                      maxLength={40}
+                      placeholder="Ví dụ: datbodoi"
+                      className="w-full px-3.5 py-2.5 text-sm bg-[#F8FAFC] border border-[#E5E7EB] rounded-lg text-[#111827] focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#374151] mb-1.5">
+                      Mật khẩu
                     </label>
                     <input
                       type="password"
@@ -355,17 +377,33 @@ export function CreatorStudioModal({
                     disabled={authLoading}
                     className="w-full py-2.5 px-4 text-sm font-semibold bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white rounded-lg transition-colors cursor-pointer"
                   >
-                    {authLoading ? 'Đang thiết lập...' : 'Tạo mật khẩu & vào đăng game'}
+                    {authLoading ? 'Đang thiết lập...' : 'Tạo tài khoản & đăng nhập'}
                   </button>
                 </form>
               ) : (
                 <form onSubmit={handleLogin} className="space-y-4">
-                  <p className="text-sm text-[#4B5563] leading-relaxed">
-                    Nhập mật khẩu quản trị để tải game lên hoặc quản lý kho vibegame.
-                  </p>
+                  {!authStatus.hasUsername && (
+                    <p className="text-xs text-[#4B5563] leading-relaxed">
+                      Nhập tên tài khoản muốn đặt kèm mật khẩu hiện tại để lưu cho các lần sau.
+                    </p>
+                  )}
                   <div>
                     <label className="block text-xs font-medium text-[#374151] mb-1.5">
-                      Mật khẩu quản trị
+                      Tài khoản
+                    </label>
+                    <input
+                      type="text"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      autoComplete="username"
+                      maxLength={40}
+                      placeholder="Nhập tài khoản"
+                      className="w-full px-3.5 py-2.5 text-sm bg-[#F8FAFC] border border-[#E5E7EB] rounded-lg text-[#111827] focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#374151] mb-1.5">
+                      Mật khẩu
                     </label>
                     <input
                       type="password"
@@ -671,7 +709,7 @@ export function CreatorStudioModal({
                         onChange={(e) => setFeatured(e.target.checked)}
                         className="w-4 h-4 accent-[#2563EB] rounded"
                       />
-                      <span>Hiển thị đầu danh sách</span>
+                      <span>Thêm vào mục Game đề xuất</span>
                     </label>
 
                     <div className="flex items-center gap-2.5">
@@ -708,6 +746,11 @@ export function CreatorStudioModal({
                         <div className="min-w-0 flex-1">
                           <div className="text-xs text-[#6B7280] tabular-nums">
                             {g.category} · <span className="font-mono">v{g.version || '1.0'}</span> · Cập nhật {formatShortDate(g.updatedAt || g.createdAt)}
+                            {g.featured && (
+                              <>
+                                {' '}· <span className="text-[#2563EB] font-medium">Đề xuất</span>
+                              </>
+                            )}
                           </div>
                           <h4 className="font-display text-sm font-semibold text-[#111827] truncate mt-0.5">
                             {g.title}

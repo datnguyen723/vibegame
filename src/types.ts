@@ -44,6 +44,8 @@ export interface GameRecord {
 
 export interface AuthStatusResponse {
   configured: boolean;
+  hasUsername: boolean;
   usesEnvPasscode: boolean;
   authenticated: boolean;
+  username?: string;
 }

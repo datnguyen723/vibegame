@@ -71,6 +71,7 @@ interface StoredGame {
 }
 
 interface AdminCredential {
+  username?: string;
   salt: string;
   hash: string;
   createdAt: string;
@@ -225,9 +226,9 @@ function verifyPasscode(passcode: string, stored: AdminCredential): boolean {
   return crypto.timingSafeEqual(candidate, expected);
 }
 
-function verifyEnvPasscode(passcode: string, envPasscode: string): boolean {
-  const a = crypto.createHash('sha256').update(passcode).digest();
-  const b = crypto.createHash('sha256').update(envPasscode).digest();
+function verifyConstantText(input: string, expected: string): boolean {
+  const a = crypto.createHash('sha256').update(input).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
   return crypto.timingSafeEqual(a, b);
 }
 
@@ -235,9 +236,23 @@ function getEnvPasscode(): string {
   return (process.env.ADMIN_PASSCODE || '').trim();
 }
 
-function createSessionToken(): string {
+function getEnvUsername(): string {
+  return (process.env.ADMIN_USERNAME || '').trim();
+}
+
+function normalizeUsername(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim();
+}
+
+function isValidUsername(username: string): boolean {
+  return username.length >= 3 && username.length <= 40 && /^[a-zA-Z0-9_.\-@]+$/.test(username);
+}
+
+function createSessionToken(username: string): string {
   const payload = JSON.stringify({
     role: 'creator',
+    username,
     exp: Date.now() + SESSION_TTL_MS,
     nonce: crypto.randomBytes(8).toString('hex'),
   });
@@ -247,20 +262,27 @@ function createSessionToken(): string {
 }
 
 function verifySessionToken(token: string): boolean {
-  if (!token || typeof token !== 'string') return false;
+  return Boolean(getSessionUsername(token));
+}
+
+function getSessionUsername(token: string): string | null {
+  if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
-  if (parts.length !== 2) return false;
+  if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
   const expected = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
   const sigBuf = Buffer.from(sig);
   const expBuf = Buffer.from(expected);
-  if (sigBuf.length !== expBuf.length) return false;
-  if (!crypto.timingSafeEqual(sigBuf, expBuf)) return false;
+  if (sigBuf.length !== expBuf.length) return null;
+  if (!crypto.timingSafeEqual(sigBuf, expBuf)) return null;
   try {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
-    return parsed?.role === 'creator' && typeof parsed.exp === 'number' && parsed.exp > Date.now();
+    if (parsed?.role === 'creator' && typeof parsed.exp === 'number' && parsed.exp > Date.now()) {
+      return typeof parsed.username === 'string' && parsed.username ? parsed.username : 'admin';
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -336,12 +358,16 @@ app.use((_req, res, next) => {
 // --- Auth Endpoints ---
 app.get('/api/auth/status', (req, res) => {
   const envPass = getEnvPasscode();
+  const envUser = getEnvUsername();
   const stored = readAdminCredential();
   const token = extractBearer(req);
+  const sessionUser = getSessionUsername(token);
   res.json({
     configured: Boolean(envPass || stored),
+    hasUsername: Boolean(envUser || stored?.username),
     usesEnvPasscode: Boolean(envPass),
-    authenticated: verifySessionToken(token),
+    authenticated: Boolean(sessionUser),
+    username: sessionUser || undefined,
   });
 });
 
@@ -352,22 +378,28 @@ app.post('/api/auth/setup', (req, res) => {
     return;
   }
   if (getEnvPasscode() || readAdminCredential()) {
-    res.status(409).json({ error: 'Mật khẩu quản trị đã được thiết lập trước đó.' });
+    res.status(409).json({ error: 'Tài khoản quản trị đã được thiết lập trước đó.' });
     return;
   }
+  const username = normalizeUsername(req.body?.username);
   const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+  if (!isValidUsername(username)) {
+    res.status(400).json({ error: 'Tài khoản cần từ 3 đến 40 ký tự (chữ, số, ., _, -, @).' });
+    return;
+  }
   if (passcode.length < 6 || passcode.length > 128) {
     res.status(400).json({ error: 'Mật khẩu cần từ 6 đến 128 ký tự.' });
     return;
   }
   const { salt, hash } = hashPasscode(passcode);
   atomicWriteJson(ADMIN_FILE, {
+    username,
     salt,
     hash,
     createdAt: new Date().toISOString(),
   });
-  const token = createSessionToken();
-  res.status(201).json({ token });
+  const token = createSessionToken(username);
+  res.status(201).json({ token, username });
 });
 
 app.post('/api/auth/login', (req, res) => {
@@ -376,30 +408,53 @@ app.post('/api/auth/login', (req, res) => {
     res.status(429).json({ error: 'Bạn đã thử quá nhiều lần. Vui lòng đợi 1 phút.' });
     return;
   }
+  const username = normalizeUsername(req.body?.username);
   const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
-  if (!passcode) {
-    res.status(400).json({ error: 'Vui lòng nhập mật khẩu quản trị.' });
+  if (!username || !passcode) {
+    res.status(400).json({ error: 'Vui lòng nhập đầy đủ tài khoản và mật khẩu.' });
     return;
   }
   const envPass = getEnvPasscode();
+  const envUser = getEnvUsername();
   if (envPass) {
-    if (!verifyEnvPasscode(passcode, envPass)) {
-      res.status(401).json({ error: 'Mật khẩu không chính xác.' });
+    const passOk = verifyConstantText(passcode, envPass);
+    const userOk = envUser ? verifyConstantText(username.toLowerCase(), envUser.toLowerCase()) : true;
+    if (!passOk || !userOk) {
+      res.status(401).json({ error: 'Tài khoản hoặc mật khẩu không chính xác.' });
       return;
     }
-    res.json({ token: createSessionToken() });
+    res.json({ token: createSessionToken(username), username });
     return;
   }
   const stored = readAdminCredential();
   if (!stored) {
-    res.status(409).json({ error: 'Chưa thiết lập mật khẩu quản trị lần đầu.' });
+    res.status(409).json({ error: 'Chưa thiết lập tài khoản quản trị lần đầu.' });
     return;
   }
-  if (!verifyPasscode(passcode, stored)) {
+  const passOk = verifyPasscode(passcode, stored);
+  if (stored.username) {
+    const userOk = verifyConstantText(username.toLowerCase(), stored.username.toLowerCase());
+    if (!passOk || !userOk) {
+      res.status(401).json({ error: 'Tài khoản hoặc mật khẩu không chính xác.' });
+      return;
+    }
+    res.json({ token: createSessionToken(stored.username), username: stored.username });
+    return;
+  }
+  // One-time upgrade for existing password-only admin.json
+  if (!passOk) {
     res.status(401).json({ error: 'Mật khẩu không chính xác.' });
     return;
   }
-  res.json({ token: createSessionToken() });
+  if (!isValidUsername(username)) {
+    res.status(400).json({ error: 'Tài khoản cần từ 3 đến 40 ký tự (chữ, số, ., _, -, @).' });
+    return;
+  }
+  atomicWriteJson(ADMIN_FILE, {
+    ...stored,
+    username,
+  });
+  res.json({ token: createSessionToken(username), username });
 });
 
 // --- Public Game Catalog & Play Routes ---
@@ -670,11 +725,6 @@ app.post('/api/games', requireAdmin, (req, res) => {
     }
 
     const games = readGames();
-    if (featured) {
-      games.forEach((g) => {
-        g.featured = false;
-      });
-    }
 
     const now = new Date().toISOString();
     const newGame: StoredGame = {
@@ -769,12 +819,6 @@ app.put('/api/games/:id', requireAdmin, (req, res) => {
     if (!game.htmlFile && !game.exeFile && !externalUrlRaw) {
       res.status(400).json({ error: 'Mỗi game cần giữ ít nhất một tệp .html, .exe hoặc link tải ngoài.' });
       return;
-    }
-
-    if (featured) {
-      games.forEach((g) => {
-        g.featured = false;
-      });
     }
 
     game.title = title;
