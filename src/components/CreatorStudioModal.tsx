@@ -24,6 +24,14 @@ const CATEGORIES: GameCategory[] = [
   'Khác',
 ];
 
+async function safeJson(res: Response) {
+  try {
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
 interface CreatorStudioModalProps {
   authStatus: AuthStatusResponse;
   token: string;
@@ -140,9 +148,13 @@ export function CreatorStudioModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: cleanUser, passcode: passcode.trim() }),
       });
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) {
         setAuthError(data?.error || 'Không thể thiết lập tài khoản.');
+        return;
+      }
+      if (!data?.token) {
+        setAuthError('Phản hồi máy chủ không hợp lệ.');
         return;
       }
       onAuthenticated(data.token, data.username || cleanUser);
@@ -171,9 +183,13 @@ export function CreatorStudioModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: cleanUser, passcode: passcode.trim() }),
       });
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) {
         setAuthError(data?.error || 'Tài khoản hoặc mật khẩu không chính xác.');
+        return;
+      }
+      if (!data?.token) {
+        setAuthError('Phản hồi máy chủ không hợp lệ.');
         return;
       }
       onAuthenticated(data.token, data.username || cleanUser);
@@ -233,11 +249,15 @@ export function CreatorStudioModal({
         },
         body: formData,
       });
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) {
         if (res.status === 401) {
           onLogout();
           setAuthError('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+          return;
+        }
+        if (res.status === 413) {
+          setFormError('Tệp tải lên vượt quá giới hạn dung lượng của máy chủ (Vercel giới hạn 4.5 MB/request).');
           return;
         }
         setFormError(data?.error || 'Không thể lưu trò chơi.');
@@ -293,13 +313,13 @@ export function CreatorStudioModal({
                     : 'Tạo tài khoản quản trị'
                   : 'Đăng & quản lý game'}
               </h2>
-              <p className="text-xs text-[#6B7280] mt-0.5">
-                {!token
-                  ? 'Nhập tài khoản và mật khẩu quản trị.'
-                  : authStatus.username
+              {token && (
+                <p className="text-xs text-[#6B7280] mt-0.5">
+                  {authStatus.username
                     ? `Đang đăng nhập: ${authStatus.username}`
                     : 'Tải lên file .html hoặc .exe.'}
-              </p>
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-2 shrink-0">
               {token && (
@@ -341,7 +361,6 @@ export function CreatorStudioModal({
                       onChange={(e) => setUsername(e.target.value)}
                       autoComplete="username"
                       maxLength={40}
-                      placeholder="Ví dụ: datbodoi"
                       className="w-full px-3.5 py-2.5 text-sm bg-[#F8FAFC] border border-[#E5E7EB] rounded-lg text-[#111827] focus:outline-none focus:border-[#2563EB]"
                     />
                   </div>
@@ -354,7 +373,6 @@ export function CreatorStudioModal({
                       value={passcode}
                       onChange={(e) => setPasscode(e.target.value)}
                       autoComplete="new-password"
-                      placeholder="Ít nhất 6 ký tự"
                       className="w-full px-3.5 py-2.5 text-sm bg-[#F8FAFC] border border-[#E5E7EB] rounded-lg text-[#111827] focus:outline-none focus:border-[#2563EB]"
                     />
                   </div>
@@ -367,7 +385,6 @@ export function CreatorStudioModal({
                       value={confirmPasscode}
                       onChange={(e) => setConfirmPasscode(e.target.value)}
                       autoComplete="new-password"
-                      placeholder="Xác nhận mật khẩu"
                       className="w-full px-3.5 py-2.5 text-sm bg-[#F8FAFC] border border-[#E5E7EB] rounded-lg text-[#111827] focus:outline-none focus:border-[#2563EB]"
                     />
                   </div>
@@ -382,11 +399,6 @@ export function CreatorStudioModal({
                 </form>
               ) : (
                 <form onSubmit={handleLogin} className="space-y-4">
-                  {!authStatus.hasUsername && (
-                    <p className="text-xs text-[#4B5563] leading-relaxed">
-                      Nhập tên tài khoản muốn đặt kèm mật khẩu hiện tại để lưu cho các lần sau.
-                    </p>
-                  )}
                   <div>
                     <label className="block text-xs font-medium text-[#374151] mb-1.5">
                       Tài khoản
@@ -397,7 +409,6 @@ export function CreatorStudioModal({
                       onChange={(e) => setUsername(e.target.value)}
                       autoComplete="username"
                       maxLength={40}
-                      placeholder="Nhập tài khoản"
                       className="w-full px-3.5 py-2.5 text-sm bg-[#F8FAFC] border border-[#E5E7EB] rounded-lg text-[#111827] focus:outline-none focus:border-[#2563EB]"
                     />
                   </div>
@@ -410,7 +421,6 @@ export function CreatorStudioModal({
                       value={passcode}
                       onChange={(e) => setPasscode(e.target.value)}
                       autoComplete="current-password"
-                      placeholder="Nhập mật khẩu"
                       className="w-full px-3.5 py-2.5 text-sm bg-[#F8FAFC] border border-[#E5E7EB] rounded-lg text-[#111827] focus:outline-none focus:border-[#2563EB]"
                     />
                   </div>
