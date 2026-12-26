@@ -1,0 +1,6 @@
+{
+  "name": "Trạm Game",
+  "description": "Không gian đăng tải và chơi trực tiếp các mini game tự làm (.html) hoặc tải bản Windows (.exe).",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
