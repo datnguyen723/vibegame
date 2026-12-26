@@ -605,6 +605,7 @@ app.get('/api/games/:id/play-frame', (req, res) => {
     if (seed) {
       res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-pointer-lock allow-forms;');
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.send(seed.htmlContent);
       return;
@@ -618,8 +619,9 @@ app.get('/api/games/:id/play-frame', (req, res) => {
     'sandbox allow-scripts allow-pointer-lock allow-forms;'
   );
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.sendFile(filePath);
+  res.sendFile(filePath, { etag: false, lastModified: false });
 });
 
 app.get('/api/games/:id/download/html', (req, res) => {

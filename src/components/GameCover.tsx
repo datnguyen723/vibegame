@@ -27,17 +27,22 @@ export function GameCover({ src, alt, themeId, className = '' }: GameCoverProps)
 
   return (
     <div
-      className={`w-full h-full bg-gradient-to-br ${theme.gradient} flex flex-col items-center justify-center p-6 text-center select-none ${className}`}
+      className={`relative w-full h-full bg-gradient-to-br ${theme.gradient} flex flex-col items-center justify-center p-2 text-center select-none overflow-hidden ${className}`}
     >
       <div
-        className="w-12 h-12 rounded-xl border border-black/5 bg-white/85 flex items-center justify-center mb-3"
+        className="absolute inset-0 opacity-20"
+        style={{
+          backgroundImage: `radial-gradient(${theme.accent} 1px, transparent 1px)`,
+          backgroundSize: '12px 12px',
+        }}
+      />
+      <div
+        className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-white/15 bg-black/35 backdrop-blur-sm flex items-center justify-center"
         style={{ color: theme.accent }}
       >
-        <Gamepad2 className="w-6 h-6" strokeWidth={1.75} />
+        <Gamepad2 className="w-4 h-4 sm:w-5 sm:h-5" strokeWidth={1.85} />
       </div>
-      <span className="font-display text-sm font-semibold text-[#111827]/85 line-clamp-2 max-w-[180px]">
-        {alt}
-      </span>
+      <span className="sr-only">{alt}</span>
     </div>
   );
 }

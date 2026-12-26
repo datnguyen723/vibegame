@@ -43,33 +43,33 @@ export interface CoverThemeOption {
 export const COVER_THEMES: CoverThemeOption[] = [
   {
     id: 'slate-amber',
-    label: 'Xanh trời dịu',
-    gradient: 'from-[#EFF6FF] via-[#E0E7FF] to-[#F1F5F9]',
-    accent: '#2563EB',
+    label: 'Xanh đêm cobalt',
+    gradient: 'from-[#172554] via-[#1E293B] to-[#0F172A]',
+    accent: '#60A5FA',
   },
   {
     id: 'walnut-gold',
-    label: 'Vàng kem nhẹ',
-    gradient: 'from-[#FEFCE8] via-[#FEF3C7] to-[#F8FAFC]',
-    accent: '#B45309',
+    label: 'Hổ phách trầm',
+    gradient: 'from-[#451A03] via-[#1E1B18] to-[#0F172A]',
+    accent: '#F59E0B',
   },
   {
     id: 'obsidian-brass',
-    label: 'Xám sương tối giản',
-    gradient: 'from-[#F1F5F9] via-[#E2E8F0] to-[#F8FAFC]',
-    accent: '#334155',
+    label: 'Thép xám tối',
+    gradient: 'from-[#1E293B] via-[#111827] to-[#090D16]',
+    accent: '#CBD5E1',
   },
   {
     id: 'graphite-coral',
-    label: 'Hồng san hô nhạt',
-    gradient: 'from-[#FFF1F2] via-[#FFE4E6] to-[#F8FAFC]',
-    accent: '#BE123C',
+    label: 'Đỏ ruby tối',
+    gradient: 'from-[#4C0519] via-[#1E1B24] to-[#0F172A]',
+    accent: '#FB7185',
   },
   {
     id: 'forest-silver',
-    label: 'Xanh ngọc dịu',
-    gradient: 'from-[#ECFDF5] via-[#D1FAE5] to-[#F8FAFC]',
-    accent: '#047857',
+    label: 'Ngọc lục tối',
+    gradient: 'from-[#064E3B] via-[#112427] to-[#0F172A]',
+    accent: '#34D399',
   },
 ];
 

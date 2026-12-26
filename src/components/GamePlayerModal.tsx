@@ -68,6 +68,8 @@ export function GamePlayerModal({
   const cloudPlayLoggedRef = useRef<string | null>(null);
   const progressRef = useRef<UserProgressRecord | null>(null);
   progressRef.current = progress;
+  const isFullscreenRef = useRef(false);
+  isFullscreenRef.current = isFullscreen;
 
   useEffect(() => {
     if (user?.displayName && !author) {
@@ -76,8 +78,17 @@ export function GamePlayerModal({
   }, [user?.displayName, author]);
 
   useEffect(() => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !document.fullscreenElement) {
+      if (e.key === 'Escape') {
+        if (doc.fullscreenElement || doc.webkitFullscreenElement) return;
+        if (isFullscreenRef.current) {
+          setIsFullscreen(false);
+          return;
+        }
         onClose();
       }
     };
@@ -86,13 +97,15 @@ export function GamePlayerModal({
     document.body.style.overflow = 'hidden';
 
     const handleFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      setIsFullscreen(Boolean(doc.fullscreenElement || doc.webkitFullscreenElement));
     };
     document.addEventListener('fullscreenchange', handleFsChange);
+    document.addEventListener('webkitfullscreenchange', handleFsChange);
 
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('fullscreenchange', handleFsChange);
+      document.removeEventListener('webkitfullscreenchange', handleFsChange);
       document.body.style.overflow = prevOverflow;
     };
   }, [onClose]);
@@ -227,16 +240,51 @@ export function GamePlayerModal({
   };
 
   const handleFullscreen = async () => {
-    if (!stageRef.current) return;
+    const el = stageRef.current as (HTMLDivElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    }) | null;
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const nativeFsEl = doc.fullscreenElement || doc.webkitFullscreenElement;
+
+    if (isFullscreen) {
+      if (nativeFsEl) {
+        try {
+          if (doc.exitFullscreen) await doc.exitFullscreen();
+          else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+        } catch {
+          // Fall through to reset CSS fullscreen state
+        }
+      }
+      setIsFullscreen(false);
+      return;
+    }
+
+    if (!el) {
+      setIsFullscreen(true);
+      return;
+    }
+
     try {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen();
-      } else if (stageRef.current.requestFullscreen) {
-        await stageRef.current.requestFullscreen();
+      if (el.requestFullscreen) {
+        await el.requestFullscreen();
+        setIsFullscreen(true);
+      } else if (el.webkitRequestFullscreen) {
+        await el.webkitRequestFullscreen();
+        setIsFullscreen(true);
+      } else {
+        setIsFullscreen(true);
       }
     } catch {
-      // Ignore fullscreen restriction
+      // Fallback to full-viewport CSS fullscreen when native API is blocked
+      setIsFullscreen(true);
     }
+  };
+
+  const handleReload = () => {
+    setFrameKey((k) => k + 1);
   };
 
   const handleCopyShare = async () => {
@@ -286,26 +334,28 @@ export function GamePlayerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#0F172A]/45 backdrop-blur-sm overflow-y-auto"
+      className={`fixed inset-0 z-50 bg-black/75 backdrop-blur-sm ${
+        isFullscreen && game.htmlFile ? 'overflow-hidden' : 'overflow-y-auto'
+      }`}
       role="dialog"
       aria-modal="true"
       aria-label={game.title}
     >
       <div className="min-h-full max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-10">
-        <div className="bg-white border border-[#E5E7EB] rounded-2xl overflow-hidden shadow-xl shadow-slate-900/5">
+        <div className="bg-[#121926] border border-[#222E44] rounded-2xl overflow-hidden shadow-2xl shadow-black/60">
           {/* Header */}
-          <div className="flex items-center justify-between gap-4 px-5 sm:px-6 py-4 border-b border-[#E5E7EB]">
+          <div className="flex items-center justify-between gap-4 px-5 sm:px-6 py-4 border-b border-[#222E44]">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#6B7280]">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#94A3B8]">
                 <span>{game.category}</span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono">v{game.version || '1.0'}</span>
+                <span className="font-mono text-[#CBD5E1]">v{game.version || '1.0'}</span>
                 <span aria-hidden="true">·</span>
                 <span className="tabular-nums">Cập nhật {formatShortDate(game.updatedAt || game.createdAt)}</span>
                 <span aria-hidden="true">·</span>
                 <span className="tabular-nums">{formatNumber(game.plays)} lượt chơi</span>
               </div>
-              <h2 className="font-display text-lg sm:text-xl font-bold text-[#111827] truncate mt-0.5">
+              <h2 className="font-display text-lg sm:text-xl font-bold text-[#F1F5F9] truncate mt-0.5">
                 {game.title}
               </h2>
             </div>
@@ -315,8 +365,8 @@ export function GamePlayerModal({
                 <>
                   <button
                     type="button"
-                    onClick={() => setFrameKey((k) => k + 1)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#374151] bg-[#F3F4F6] hover:bg-[#E5E7EB] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    onClick={handleReload}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#CBD5E1] bg-[#182234] hover:bg-[#243147] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     title="Tải lại game"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
@@ -325,7 +375,7 @@ export function GamePlayerModal({
                   <button
                     type="button"
                     onClick={handleFullscreen}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#374151] bg-[#F3F4F6] hover:bg-[#E5E7EB] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#CBD5E1] bg-[#182234] hover:bg-[#243147] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     title="Toàn màn hình"
                   >
                     {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
@@ -336,7 +386,7 @@ export function GamePlayerModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="inline-flex items-center justify-center w-9 h-9 text-[#374151] bg-[#F3F4F6] hover:bg-[#E5E7EB] rounded-lg transition-colors shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center w-9 h-9 text-[#CBD5E1] bg-[#182234] hover:bg-[#243147] rounded-lg transition-colors shrink-0 cursor-pointer"
                 aria-label="Đóng"
               >
                 <X className="w-4 h-4" />
@@ -345,26 +395,68 @@ export function GamePlayerModal({
           </div>
 
           {/* Game Stage */}
-          <div ref={stageRef} className="w-full bg-[#0F172A]">
+          <div
+            ref={stageRef}
+            className={
+              isFullscreen && game.htmlFile
+                ? 'fixed inset-0 z-[60] w-screen h-[100dvh] flex flex-col bg-[#0B0D10]'
+                : 'w-full bg-[#0B0D10]'
+            }
+          >
             {game.htmlFile ? (
-              <div className="relative w-full aspect-[16/10] sm:aspect-[16/9] min-h-[360px] max-h-[70vh] bg-[#0B0D10]">
-                <iframe
-                  ref={iframeRef}
-                  key={frameKey}
-                  src={`/api/games/${encodeURIComponent(game.id)}/play-frame`}
-                  title={game.title}
-                  sandbox="allow-scripts allow-pointer-lock allow-forms"
-                  allow="autoplay; fullscreen"
-                  className="w-full h-full border-0 block bg-[#0B0D10]"
-                />
-              </div>
+              <>
+                {isFullscreen && (
+                  <div className="h-11 px-3 sm:px-4 flex items-center justify-between gap-3 bg-[#0B0F17] border-b border-white/10 shrink-0">
+                    <span className="text-xs sm:text-sm font-semibold text-white truncate">
+                      {game.title}
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleReload}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-white/90 bg-white/10 hover:bg-white/20 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                        title="Tải lại game"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Tải lại</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleFullscreen}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-white/90 bg-white/10 hover:bg-white/20 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                        title="Thu gọn"
+                      >
+                        <Minimize2 className="w-3.5 h-3.5" />
+                        <span>Thu gọn</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <div
+                  className={
+                    isFullscreen
+                      ? 'relative w-full flex-1 min-h-0 bg-[#0B0D10]'
+                      : 'relative w-full h-[62dvh] sm:h-auto sm:aspect-[16/9] min-h-[360px] max-h-[72dvh] bg-[#0B0D10]'
+                  }
+                >
+                  <iframe
+                    ref={iframeRef}
+                    key={frameKey}
+                    src={`/api/games/${encodeURIComponent(game.id)}/play-frame${frameKey > 0 ? `?r=${frameKey}` : ''}`}
+                    title={game.title}
+                    sandbox="allow-scripts allow-pointer-lock allow-forms"
+                    allow="autoplay; fullscreen"
+                    className="w-full h-full border-0 block bg-[#0B0D10]"
+                  />
+                </div>
+              </>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-12 items-stretch bg-[#F8FAFC] border-b border-[#E5E7EB]">
+              <div className="grid grid-cols-1 md:grid-cols-12 items-stretch bg-[#0E1420] border-b border-[#222E44]">
                 <div className="md:col-span-5 aspect-[4/3] md:aspect-auto md:min-h-[260px] overflow-hidden">
                   <GameCover src={game.coverUrl} alt={game.title} themeId={game.coverTheme} />
                 </div>
                 <div className="md:col-span-7 p-6 sm:p-8 flex flex-col justify-center">
-                  <h3 className="font-display text-xl font-bold text-[#111827]">
+                  <h3 className="font-display text-xl font-bold text-[#F1F5F9]">
                     Bản tải về (.exe)
                   </h3>
                   <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -372,7 +464,7 @@ export function GamePlayerModal({
                       <a
                         href={`/api/games/${encodeURIComponent(game.id)}/download/exe`}
                         onClick={() => onDownloadTriggered(game.id)}
-                        className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap"
+                        className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#3B82F6] rounded-lg transition-colors whitespace-nowrap"
                       >
                         <Download className="w-4 h-4" />
                         <span>Tải .exe ({formatBytes(game.exeFile.sizeBytes)})</span>
@@ -383,7 +475,7 @@ export function GamePlayerModal({
                         href={safeExternalUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-[#111827] bg-white hover:bg-[#F3F4F6] border border-[#D1D5DB] rounded-lg transition-colors whitespace-nowrap"
+                        className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-[#F1F5F9] bg-[#182234] hover:bg-[#243147] border border-[#2D3F5F] rounded-lg transition-colors whitespace-nowrap"
                       >
                         <ExternalLink className="w-4 h-4" />
                         <span>Link tải ngoài</span>
@@ -396,14 +488,14 @@ export function GamePlayerModal({
           </div>
 
           {/* Gmail Progress Sync Bar */}
-          <div className="px-5 sm:px-6 py-3.5 bg-[#F8FAFC] border-b border-[#E5E7EB]">
+          <div className="px-5 sm:px-6 py-3.5 bg-[#0E1420] border-b border-[#222E44]">
             {user ? (
               <form
                 onSubmit={handleManualSave}
                 className="flex flex-wrap items-center gap-2.5 text-xs"
               >
-                <span className="font-medium text-[#374151] shrink-0">Tiến trình:</span>
-                <label className="inline-flex items-center gap-1.5 text-[#6B7280]">
+                <span className="font-medium text-[#CBD5E1] shrink-0">Tiến trình:</span>
+                <label className="inline-flex items-center gap-1.5 text-[#94A3B8]">
                   <span>Điểm</span>
                   <input
                     type="number"
@@ -411,10 +503,10 @@ export function GamePlayerModal({
                     max={1000000000}
                     value={scoreInput}
                     onChange={(e) => setScoreInput(e.target.value)}
-                    className="w-20 px-2 py-1 text-xs bg-white border border-[#E5E7EB] rounded-md text-[#111827] tabular-nums focus:outline-none focus:border-[#2563EB]"
+                    className="w-20 px-2 py-1 text-xs bg-[#121926] border border-[#243147] rounded-md text-[#F1F5F9] tabular-nums focus:outline-none focus:border-[#3B82F6]"
                   />
                 </label>
-                <label className="inline-flex items-center gap-1.5 text-[#6B7280]">
+                <label className="inline-flex items-center gap-1.5 text-[#94A3B8]">
                   <span>Màn</span>
                   <input
                     type="number"
@@ -422,7 +514,7 @@ export function GamePlayerModal({
                     max={10000}
                     value={levelInput}
                     onChange={(e) => setLevelInput(e.target.value)}
-                    className="w-16 px-2 py-1 text-xs bg-white border border-[#E5E7EB] rounded-md text-[#111827] tabular-nums focus:outline-none focus:border-[#2563EB]"
+                    className="w-16 px-2 py-1 text-xs bg-[#121926] border border-[#243147] rounded-md text-[#F1F5F9] tabular-nums focus:outline-none focus:border-[#3B82F6]"
                   />
                 </label>
                 <input
@@ -431,29 +523,29 @@ export function GamePlayerModal({
                   value={noteInput}
                   onChange={(e) => setNoteInput(e.target.value)}
                   placeholder="Ghi chú..."
-                  className="flex-1 min-w-[120px] px-2.5 py-1 text-xs bg-white border border-[#E5E7EB] rounded-md text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#2563EB]"
+                  className="flex-1 min-w-[120px] px-2.5 py-1 text-xs bg-[#121926] border border-[#243147] rounded-md text-[#F1F5F9] placeholder:text-[#64748B] focus:outline-none focus:border-[#3B82F6]"
                 />
                 <button
                   type="submit"
                   disabled={savingProgress}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white rounded-md cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#2563EB] hover:bg-[#3B82F6] disabled:opacity-50 text-white rounded-md cursor-pointer whitespace-nowrap"
                 >
                   <Save className="w-3.5 h-3.5" />
                   <span>{savingProgress ? 'Đang lưu...' : 'Lưu'}</span>
                 </button>
                 {savedNotice && (
-                  <span className="text-xs text-[#2563EB] font-medium">{savedNotice}</span>
+                  <span className="text-xs text-[#60A5FA] font-medium">{savedNotice}</span>
                 )}
               </form>
             ) : (
               <div className="flex items-center justify-between gap-3 text-xs">
-                <span className="text-[#4B5563]">
+                <span className="text-[#94A3B8]">
                   Đăng nhập Gmail để lưu điểm cao và tiến trình game.
                 </span>
                 <button
                   type="button"
                   onClick={onSignIn}
-                  className="px-3 py-1.5 text-xs font-semibold bg-white hover:bg-[#F3F4F6] text-[#111827] border border-[#D1D5DB] rounded-md whitespace-nowrap cursor-pointer"
+                  className="px-3 py-1.5 text-xs font-semibold bg-[#182234] hover:bg-[#243147] text-[#F1F5F9] border border-[#2D3F5F] rounded-md whitespace-nowrap cursor-pointer"
                 >
                   Đăng nhập Google
                 </button>
@@ -465,15 +557,15 @@ export function GamePlayerModal({
           <div className="p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-8">
             <div className="lg:col-span-7 space-y-5">
               <div>
-                <p className="text-sm text-[#374151] leading-relaxed">{game.summary}</p>
-                <div className="mt-4 pt-4 border-t border-[#F1F5F9] grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+                <p className="text-sm text-[#CBD5E1] leading-relaxed">{game.summary}</p>
+                <div className="mt-4 pt-4 border-t border-[#1E2A3F] grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
                   <div>
-                    <span className="block text-xs text-[#6B7280] mb-0.5">Điều khiển</span>
-                    <span className="text-[#111827]">{game.controls}</span>
+                    <span className="block text-xs text-[#64748B] mb-0.5">Điều khiển</span>
+                    <span className="text-[#F1F5F9]">{game.controls}</span>
                   </div>
                   <div>
-                    <span className="block text-xs text-[#6B7280] mb-0.5">Phiên bản & cập nhật</span>
-                    <span className="text-[#111827] tabular-nums">
+                    <span className="block text-xs text-[#64748B] mb-0.5">Phiên bản & cập nhật</span>
+                    <span className="text-[#F1F5F9] tabular-nums">
                       <span className="font-mono">v{game.version || '1.0'}</span> · {formatShortDate(game.updatedAt || game.createdAt)}
                     </span>
                   </div>
@@ -486,8 +578,8 @@ export function GamePlayerModal({
                   onClick={() => onToggleLike(game.id)}
                   className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
                     liked
-                      ? 'bg-[#EFF6FF] text-[#2563EB] border-[#BFDBFE]'
-                      : 'bg-white text-[#374151] border-[#E5E7EB] hover:bg-[#F9FAFB]'
+                      ? 'bg-[#172554] text-[#60A5FA] border-[#2563EB]/60'
+                      : 'bg-[#182234] text-[#CBD5E1] border-[#243147] hover:bg-[#243147]'
                   }`}
                 >
                   <Heart className={`w-3.5 h-3.5 ${liked ? 'fill-current' : ''}`} />
@@ -498,9 +590,9 @@ export function GamePlayerModal({
                 <button
                   type="button"
                   onClick={handleCopyShare}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#374151] bg-white hover:bg-[#F9FAFB] border border-[#E5E7EB] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#CBD5E1] bg-[#182234] hover:bg-[#243147] border border-[#243147] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  {copied ? <Check className="w-3.5 h-3.5 text-[#2563EB]" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copied ? <Check className="w-3.5 h-3.5 text-[#60A5FA]" /> : <Copy className="w-3.5 h-3.5" />}
                   <span>{copied ? 'Đã sao chép' : 'Chia sẻ'}</span>
                 </button>
 
@@ -508,7 +600,7 @@ export function GamePlayerModal({
                   <a
                     href={`/api/games/${encodeURIComponent(game.id)}/download/html`}
                     onClick={() => onDownloadTriggered(game.id)}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#374151] bg-white hover:bg-[#F9FAFB] border border-[#E5E7EB] rounded-lg transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#CBD5E1] bg-[#182234] hover:bg-[#243147] border border-[#243147] rounded-lg transition-colors whitespace-nowrap"
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>Tải .html ({formatBytes(game.htmlFile.sizeBytes)})</span>
@@ -519,7 +611,7 @@ export function GamePlayerModal({
                   <a
                     href={`/api/games/${encodeURIComponent(game.id)}/download/exe`}
                     onClick={() => onDownloadTriggered(game.id)}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#3B82F6] rounded-lg transition-colors whitespace-nowrap"
                   >
                     <Monitor className="w-3.5 h-3.5" />
                     <span>Tải .exe ({formatBytes(game.exeFile.sizeBytes)})</span>
@@ -531,7 +623,7 @@ export function GamePlayerModal({
                     href={safeExternalUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#374151] bg-white hover:bg-[#F9FAFB] border border-[#E5E7EB] rounded-lg transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#CBD5E1] bg-[#182234] hover:bg-[#243147] border border-[#243147] rounded-lg transition-colors whitespace-nowrap"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                     <span>Link ngoài</span>
@@ -541,8 +633,8 @@ export function GamePlayerModal({
             </div>
 
             {/* Comments */}
-            <div className="lg:col-span-5 border-t lg:border-t-0 lg:border-l border-[#F1F5F9] pt-5 lg:pt-0 lg:pl-6">
-              <h3 className="text-sm font-semibold text-[#111827] mb-3">
+            <div className="lg:col-span-5 border-t lg:border-t-0 lg:border-l border-[#1E2A3F] pt-5 lg:pt-0 lg:pl-6">
+              <h3 className="text-sm font-semibold text-[#F1F5F9] mb-3">
                 Bình luận ({game.comments.length})
               </h3>
               <form onSubmit={handleSubmitComment} className="space-y-2">
@@ -552,7 +644,7 @@ export function GamePlayerModal({
                   onChange={(e) => setAuthor(e.target.value)}
                   maxLength={40}
                   placeholder="Tên của bạn"
-                  className="w-full px-3 py-2 text-sm bg-[#F8FAFC] border border-[#E5E7EB] rounded-lg text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#2563EB]"
+                  className="w-full px-3 py-2 text-sm bg-[#0E1420] border border-[#222E44] rounded-lg text-[#F1F5F9] placeholder:text-[#64748B] focus:outline-none focus:border-[#3B82F6]"
                 />
                 <div className="flex gap-2">
                   <input
@@ -561,32 +653,32 @@ export function GamePlayerModal({
                     onChange={(e) => setCommentText(e.target.value)}
                     maxLength={400}
                     placeholder="Viết cảm nhận..."
-                    className="flex-1 min-w-0 px-3 py-2 text-sm bg-[#F8FAFC] border border-[#E5E7EB] rounded-lg text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#2563EB]"
+                    className="flex-1 min-w-0 px-3 py-2 text-sm bg-[#0E1420] border border-[#222E44] rounded-lg text-[#F1F5F9] placeholder:text-[#64748B] focus:outline-none focus:border-[#3B82F6]"
                   />
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="inline-flex items-center justify-center px-3.5 py-2 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white rounded-lg transition-colors shrink-0 cursor-pointer"
+                    className="inline-flex items-center justify-center px-3.5 py-2 bg-[#2563EB] hover:bg-[#3B82F6] disabled:opacity-50 text-white rounded-lg transition-colors shrink-0 cursor-pointer"
                     aria-label="Gửi bình luận"
                   >
                     <Send className="w-4 h-4" />
                   </button>
                 </div>
-                {commentError && <p className="text-xs text-[#DC2626]">{commentError}</p>}
+                {commentError && <p className="text-xs text-[#F87171]">{commentError}</p>}
               </form>
 
               <div className="mt-4 space-y-3 max-h-[200px] overflow-y-auto pr-1">
                 {game.comments.length === 0 ? (
-                  <p className="text-xs text-[#6B7280] py-2">Chưa có bình luận nào.</p>
+                  <p className="text-xs text-[#64748B] py-2">Chưa có bình luận nào.</p>
                 ) : (
                   game.comments.map((c) => (
-                    <div key={c.id} className="pb-2.5 border-b border-[#F1F5F9] last:border-b-0">
+                    <div key={c.id} className="pb-2.5 border-b border-[#1E2A3F] last:border-b-0">
                       <div className="flex items-center gap-2 text-xs">
-                        <span className="font-semibold text-[#111827]">{c.author}</span>
-                        <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
-                        <span className="text-[#6B7280] tabular-nums">{formatShortDate(c.createdAt)}</span>
+                        <span className="font-semibold text-[#F1F5F9]">{c.author}</span>
+                        <span aria-hidden="true" className="text-[#334563]">·</span>
+                        <span className="text-[#64748B] tabular-nums">{formatShortDate(c.createdAt)}</span>
                       </div>
-                      <p className="text-sm text-[#374151] mt-0.5 leading-relaxed break-words">{c.content}</p>
+                      <p className="text-sm text-[#CBD5E1] mt-0.5 leading-relaxed break-words">{c.content}</p>
                     </div>
                   ))
                 )}
