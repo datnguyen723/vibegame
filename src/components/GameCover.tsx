@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Gamepad2 } from 'lucide-react';
-import { getCoverTheme } from '../utils/format';
+import { getCoverTheme, isSafeCoverUrl } from '../utils/format';
 
 interface GameCoverProps {
   src: string | null;
@@ -12,11 +12,16 @@ interface GameCoverProps {
 export function GameCover({ src, alt, themeId, className = '' }: GameCoverProps) {
   const [failed, setFailed] = useState(false);
   const theme = getCoverTheme(themeId);
+  const safeSrc = isSafeCoverUrl(src) ? src : null;
 
-  if (src && !failed) {
+  useEffect(() => {
+    setFailed(false);
+  }, [safeSrc]);
+
+  if (safeSrc && !failed) {
     return (
       <img
-        src={src}
+        src={safeSrc}
         alt={alt}
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}

@@ -40,6 +40,8 @@ export interface GameRecord {
   createdAt: string;
   updatedAt: string;
   comments: GameComment[];
+  htmlChunkCount?: number;
+  inCloud?: boolean;
 }
 
 export interface AuthStatusResponse {
@@ -48,4 +50,11 @@ export interface AuthStatusResponse {
   usesEnvPasscode: boolean;
   authenticated: boolean;
   username?: string;
+}
+
+export interface GameBackupPayload {
+  version: number;
+  exportedAt: string;
+  games: GameRecord[];
+  htmlFiles: Record<string, string>;
 }

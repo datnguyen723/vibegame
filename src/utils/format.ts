@@ -33,6 +33,14 @@ export function isSafeHttpUrl(url: string | null | undefined): boolean {
   }
 }
 
+export function isSafeCoverUrl(url: string | null | undefined): boolean {
+  if (!url || typeof url !== 'string') return false;
+  if (url.length > 350_000) return false;
+  return /^(https?:\/\/|\/src\/assets\/|\/api\/covers\/|data:image\/(jpeg|jpg|png|webp);base64,).+/.test(
+    url
+  );
+}
+
 export interface CoverThemeOption {
   id: string;
   label: string;

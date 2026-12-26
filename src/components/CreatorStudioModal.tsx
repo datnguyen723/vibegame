@@ -1,5 +1,8 @@
 import { useRef, useState } from 'react';
 import {
+  Cloud,
+  CloudUpload,
+  Download,
   FileCode2,
   ImagePlus,
   Lock,
@@ -7,11 +10,20 @@ import {
   Monitor,
   Pencil,
   Play,
+  Star,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import type { AuthStatusResponse, GameCategory, GameRecord } from '../types';
+import type { User } from 'firebase/auth';
+import type { AuthStatusResponse, GameBackupPayload, GameCategory, GameRecord } from '../types';
+import {
+  compressCoverToDataUrl,
+  getCloudGameHtml,
+  isCloudAdminUser,
+  saveCloudGame,
+  softDeleteCloudGame,
+} from '../firebase';
 import { COVER_THEMES, formatBytes, formatNumber, formatShortDate } from '../utils/format';
 import { GameCover } from './GameCover';
 
@@ -35,7 +47,9 @@ async function safeJson(res: Response) {
 interface CreatorStudioModalProps {
   authStatus: AuthStatusResponse;
   token: string;
+  user: User | null;
   games: GameRecord[];
+  onSignIn: () => Promise<void>;
   onClose: () => void;
   onAuthenticated: (token: string, username?: string) => void;
   onLogout: () => void;
@@ -46,13 +60,16 @@ interface CreatorStudioModalProps {
 export function CreatorStudioModal({
   authStatus,
   token,
+  user,
   games,
+  onSignIn,
   onClose,
   onAuthenticated,
   onLogout,
   onGamesChanged,
   onPreviewGame,
 }: CreatorStudioModalProps) {
+  const canCloudSync = isCloudAdminUser(user);
   const [username, setUsername] = useState('');
   const [passcode, setPasscode] = useState('');
   const [confirmPasscode, setConfirmPasscode] = useState('');
@@ -79,10 +96,14 @@ export function CreatorStudioModal({
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
   const [formSuccess, setFormSuccess] = useState('');
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudNotice, setCloudNotice] = useState('');
+  const [cloudError, setCloudError] = useState('');
 
   const htmlInputRef = useRef<HTMLInputElement | null>(null);
   const exeInputRef = useRef<HTMLInputElement | null>(null);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const resetForm = () => {
     setEditingGame(null);
@@ -248,27 +269,107 @@ export function CreatorStudioModal({
           Authorization: `Bearer ${token}`,
         },
         body: formData,
-      });
-      const data = await safeJson(res);
-      if (!res.ok) {
-        if (res.status === 401) {
-          onLogout();
-          setAuthError('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
-          return;
-        }
-        if (res.status === 413) {
+      }).catch(() => null);
+
+      let savedGame: GameRecord | null = null;
+      if (res && res.ok) {
+        const data = await safeJson(res);
+        savedGame = data?.game || null;
+      } else if (res && res.status === 401) {
+        onLogout();
+        setAuthError('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+        return;
+      } else if (!canCloudSync) {
+        if (res?.status === 413) {
           setFormError('Tệp tải lên vượt quá giới hạn dung lượng của máy chủ (Vercel giới hạn 4.5 MB/request).');
           return;
         }
+        const data = res ? await safeJson(res) : null;
         setFormError(data?.error || 'Không thể lưu trò chơi.');
         return;
       }
 
+      let syncedToCloud = false;
+      if (canCloudSync) {
+        let htmlContent = htmlFile ? await htmlFile.text() : null;
+        const coverDataUrl = coverFile ? await compressCoverToDataUrl(coverFile) : null;
+        const nowIso = new Date().toISOString();
+        const fallbackSlug = title
+          .trim()
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/đ/g, 'd')
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 48) || `game-${Date.now().toString(36)}`;
+        const cloudRecord: GameRecord = savedGame || {
+          id: editingGame?.id || `${fallbackSlug}-${Math.random().toString(36).slice(2, 8)}`,
+          slug: editingGame?.slug || fallbackSlug,
+          title: title.trim(),
+          version: version.trim() || '1.0',
+          summary: summary.trim() || 'Trò chơi mini tự phát triển.',
+          category,
+          controls: controls.trim() || 'Chuột hoặc bàn phím',
+          coverUrl: coverDataUrl || editingGame?.coverUrl || null,
+          coverTheme,
+          htmlFile: htmlFile
+            ? {
+                fileName: `${fallbackSlug}.html`,
+                originalName: htmlFile.name,
+                sizeBytes: htmlFile.size,
+                uploadedAt: nowIso,
+              }
+            : removeHtml
+              ? null
+              : editingGame?.htmlFile || null,
+          exeFile: editingGame?.exeFile && !removeExe ? editingGame.exeFile : null,
+          externalDownloadUrl: externalUrl.trim() || null,
+          plays: editingGame?.plays || 0,
+          downloads: editingGame?.downloads || 0,
+          likes: editingGame?.likes || 0,
+          featured,
+          createdAt: editingGame?.createdAt || nowIso,
+          updatedAt: nowIso,
+          comments: editingGame?.comments || [],
+        };
+
+        // If editing an un-synced game that already has an HTML build, auto-migrate its HTML to Cloud
+        if (
+          !htmlContent &&
+          !removeHtml &&
+          cloudRecord.htmlFile &&
+          (!editingGame?.htmlChunkCount || editingGame.htmlChunkCount === 0)
+        ) {
+          const frameRes = await fetch(
+            `/api/games/${encodeURIComponent(cloudRecord.id)}/play-frame`
+          ).catch(() => null);
+          if (frameRes && frameRes.ok) {
+            htmlContent = await frameRes.text();
+          }
+        }
+
+        await saveCloudGame(cloudRecord, {
+          htmlContent,
+          removeHtml,
+          coverDataUrl,
+        });
+        syncedToCloud = true;
+      }
+
       await onGamesChanged();
-      setFormSuccess(editingGame ? 'Đã cập nhật trò chơi.' : 'Đã đăng trò chơi mới lên vibegame!');
+      setFormSuccess(
+        syncedToCloud
+          ? editingGame
+            ? 'Đã cập nhật & lưu lên Cloud.'
+            : 'Đã đăng game & lưu lên Cloud.'
+          : editingGame
+            ? 'Đã cập nhật trò chơi.'
+            : 'Đã đăng trò chơi mới!'
+      );
       resetForm();
     } catch {
-      setFormError('Lỗi kết nối khi tải tệp lên.');
+      setFormError('Lỗi khi lưu trò chơi. Vui lòng thử lại.');
     } finally {
       setSaving(false);
     }
@@ -276,21 +377,208 @@ export function CreatorStudioModal({
 
   const handleDelete = async (gameId: string) => {
     try {
+      const target = games.find((g) => g.id === gameId);
       const res = await fetch(`/api/games/${encodeURIComponent(gameId)}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.status === 401) {
+      }).catch(() => null);
+
+      if (res && res.status === 401) {
         onLogout();
         setAuthError('Phiên đăng nhập đã hết hạn.');
         return;
       }
-      if (!res.ok) return;
+
+      if (canCloudSync && target) {
+        await softDeleteCloudGame(target);
+      } else if (!res || !res.ok) {
+        return;
+      }
+
       setConfirmDeleteId(null);
       if (editingGame?.id === gameId) resetForm();
       await onGamesChanged();
     } catch {
-      // Ignore error
+      setCloudError('Không thể xóa game lúc này.');
+    }
+  };
+
+  const handleSyncAllToCloud = async () => {
+    if (!canCloudSync) return;
+    setCloudBusy(true);
+    setCloudError('');
+    setCloudNotice('');
+    try {
+      const res = await fetch('/api/admin/export', {
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => null);
+      const exported = res && res.ok ? ((await safeJson(res)) as GameBackupPayload | null) : null;
+      const htmlMap: Record<string, string> = exported?.htmlFiles || {};
+      let synced = 0;
+
+      for (const game of games) {
+        let htmlContent: string | null = htmlMap[game.id] || null;
+        if (!htmlContent && game.htmlFile && (!game.htmlChunkCount || game.htmlChunkCount === 0)) {
+          const frameRes = await fetch(
+            `/api/games/${encodeURIComponent(game.id)}/play-frame`
+          ).catch(() => null);
+          if (frameRes && frameRes.ok) {
+            htmlContent = await frameRes.text();
+          }
+        }
+        if (!htmlContent && game.htmlChunkCount && game.htmlChunkCount > 0) {
+          htmlContent = await getCloudGameHtml(game.id);
+        }
+        await saveCloudGame(game, { htmlContent });
+        synced += 1;
+      }
+      await onGamesChanged();
+      setCloudNotice(`Đã đồng bộ ${synced} game lên Cloud.`);
+    } catch {
+      setCloudError('Không thể đồng bộ lên Cloud lúc này.');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleToggleFeatured = async (game: GameRecord) => {
+    setCloudBusy(true);
+    setCloudError('');
+    setCloudNotice('');
+    const nextFeatured = !game.featured;
+    try {
+      const formData = new FormData();
+      formData.append('title', game.title);
+      formData.append('version', game.version || '1.0');
+      formData.append('summary', game.summary);
+      formData.append('category', game.category);
+      formData.append('controls', game.controls);
+      formData.append('coverTheme', game.coverTheme || 'slate-amber');
+      formData.append('featured', String(nextFeatured));
+      formData.append('externalDownloadUrl', game.externalDownloadUrl || '');
+
+      const res = await fetch(`/api/games/${encodeURIComponent(game.id)}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      }).catch(() => null);
+
+      if (res && res.status === 401) {
+        onLogout();
+        setAuthError('Phiên đăng nhập đã hết hạn.');
+        return;
+      }
+
+      if (canCloudSync) {
+        let htmlContent: string | null = null;
+        if (game.htmlFile && (!game.htmlChunkCount || game.htmlChunkCount === 0)) {
+          const frameRes = await fetch(
+            `/api/games/${encodeURIComponent(game.id)}/play-frame`
+          ).catch(() => null);
+          if (frameRes && frameRes.ok) {
+            htmlContent = await frameRes.text();
+          }
+        }
+        await saveCloudGame(
+          {
+            ...game,
+            featured: nextFeatured,
+            updatedAt: new Date().toISOString(),
+          },
+          { htmlContent }
+        );
+      } else if (!res || !res.ok) {
+        setCloudError('Không thể cập nhật trạng thái đề xuất.');
+        return;
+      }
+
+      await onGamesChanged();
+      setCloudNotice(
+        nextFeatured
+          ? `Đã đưa "${game.title}" lên đầu mục Đề xuất.`
+          : `Đã bỏ "${game.title}" khỏi Đề xuất.`
+      );
+    } catch {
+      setCloudError('Không thể cập nhật trạng thái đề xuất.');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleExportBackup = async () => {
+    setCloudBusy(true);
+    setCloudError('');
+    setCloudNotice('');
+    try {
+      const res = await fetch('/api/admin/export', {
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => null);
+      const exported = res && res.ok ? ((await safeJson(res)) as GameBackupPayload | null) : null;
+      const htmlFiles: Record<string, string> = { ...(exported?.htmlFiles || {}) };
+
+      for (const game of games) {
+        if (!htmlFiles[game.id] && game.htmlChunkCount && game.htmlChunkCount > 0) {
+          const cloudHtml = await getCloudGameHtml(game.id);
+          if (cloudHtml) htmlFiles[game.id] = cloudHtml;
+        }
+      }
+
+      const payload: GameBackupPayload = {
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        games,
+        htmlFiles,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `office-game-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setCloudNotice(`Đã xuất bản sao lưu ${games.length} game.`);
+    } catch {
+      setCloudError('Không thể xuất bản sao lưu.');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleImportBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (importInputRef.current) importInputRef.current.value = '';
+    if (!file) return;
+    if (!canCloudSync) {
+      setCloudError('Hãy đăng nhập Gmail quản trị để khôi phục dữ liệu lên Cloud.');
+      return;
+    }
+    setCloudBusy(true);
+    setCloudError('');
+    setCloudNotice('');
+    try {
+      const parsed = JSON.parse(await file.text()) as Partial<GameBackupPayload>;
+      if (!Array.isArray(parsed?.games)) {
+        setCloudError('Tệp sao lưu không đúng định dạng.');
+        return;
+      }
+      const htmlFiles = parsed.htmlFiles && typeof parsed.htmlFiles === 'object' ? parsed.htmlFiles : {};
+      let restored = 0;
+      for (const g of parsed.games) {
+        if (!g || typeof g.id !== 'string' || typeof g.title !== 'string') continue;
+        const htmlContent = typeof htmlFiles[g.id] === 'string' ? htmlFiles[g.id] : null;
+        await saveCloudGame(g, { htmlContent });
+        restored += 1;
+      }
+      await onGamesChanged();
+      setCloudNotice(`Đã khôi phục ${restored} game lên Cloud.`);
+    } catch {
+      setCloudError('Không thể đọc hoặc khôi phục tệp sao lưu.');
+    } finally {
+      setCloudBusy(false);
     }
   };
 
@@ -299,7 +587,7 @@ export function CreatorStudioModal({
       className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm overflow-y-auto"
       role="dialog"
       aria-modal="true"
-      aria-label="Quản trị vibegame"
+      aria-label="Quản trị Office Game by Dat"
     >
       <div className="min-h-full max-w-3xl mx-auto px-4 sm:px-6 py-8">
         <div className="bg-[#121926] border border-[#222E44] rounded-2xl overflow-hidden shadow-2xl shadow-black/60">
@@ -744,7 +1032,80 @@ export function CreatorStudioModal({
                   </div>
                 </form>
               ) : (
-                <div className="p-6 divide-y divide-[#1E2A3F]">
+                <div className="p-6 space-y-4">
+                  {/* Cloud Persistence & Backup Bar */}
+                  <div className="p-3.5 rounded-xl bg-[#0E1420] border border-[#222E44] flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[#F1F5F9]">
+                        <Cloud className="w-3.5 h-3.5 text-[#60A5FA]" />
+                        <span>Lưu trữ Cloud (không mất khi push Git)</span>
+                      </div>
+                      <p className="text-[11px] text-[#94A3B8] mt-0.5 tabular-nums">
+                        {games.filter((g) => g.inCloud).length}/{games.length} game đã lưu trên Cloud
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <input
+                        ref={importInputRef}
+                        type="file"
+                        accept=".json,application/json"
+                        onChange={handleImportBackup}
+                        className="hidden"
+                      />
+                      {canCloudSync ? (
+                        <button
+                          type="button"
+                          disabled={cloudBusy}
+                          onClick={handleSyncAllToCloud}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#2563EB] hover:bg-[#3B82F6] disabled:opacity-50 text-white rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <CloudUpload className="w-3.5 h-3.5" />
+                          <span>{cloudBusy ? 'Đang xử lý...' : 'Đồng bộ Cloud'}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={onSignIn}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#2563EB] hover:bg-[#3B82F6] text-white rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <CloudUpload className="w-3.5 h-3.5" />
+                          <span>Kết nối Gmail chủ kho</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={cloudBusy}
+                        onClick={handleExportBackup}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#CBD5E1] bg-[#182234] hover:bg-[#243147] border border-[#2D3F5F] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Sao lưu</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={cloudBusy}
+                        onClick={() => importInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#CBD5E1] bg-[#182234] hover:bg-[#243147] border border-[#2D3F5F] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Khôi phục</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {cloudNotice && (
+                    <div className="px-3.5 py-2 rounded-lg bg-[#064E3B]/50 border border-[#059669]/50 text-xs text-[#6EE7B7]">
+                      {cloudNotice}
+                    </div>
+                  )}
+                  {cloudError && (
+                    <div className="px-3.5 py-2 rounded-lg bg-[#3F1D24]/70 border border-[#991B1B]/60 text-xs text-[#FCA5A5]">
+                      {cloudError}
+                    </div>
+                  )}
+
+                  <div className="divide-y divide-[#1E2A3F]">
                   {games.length === 0 ? (
                     <p className="text-sm text-[#94A3B8] text-center py-8">Chưa có game nào.</p>
                   ) : (
@@ -761,6 +1122,11 @@ export function CreatorStudioModal({
                                 {' '}· <span className="text-[#F59E0B] font-medium">Đề xuất</span>
                               </>
                             )}
+                            {g.inCloud && (
+                              <>
+                                {' '}· <span className="text-[#60A5FA]">Cloud</span>
+                              </>
+                            )}
                           </div>
                           <h4 className="font-display text-sm font-semibold text-[#F1F5F9] truncate mt-0.5">
                             {g.title}
@@ -771,6 +1137,20 @@ export function CreatorStudioModal({
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={cloudBusy}
+                            onClick={() => handleToggleFeatured(g)}
+                            title={g.featured ? 'Bỏ đề xuất' : 'Đưa lên đề xuất'}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer disabled:opacity-50 ${
+                              g.featured
+                                ? 'text-[#0B0F17] bg-[#F59E0B] hover:bg-[#FBBF24]'
+                                : 'text-[#F59E0B] bg-[#182234] hover:bg-[#243147]'
+                            }`}
+                          >
+                            <Star className={`w-3.5 h-3.5 ${g.featured ? 'fill-current' : ''}`} />
+                            <span className="hidden sm:inline">{g.featured ? 'Đã đề xuất' : 'Đề xuất'}</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -821,6 +1201,7 @@ export function CreatorStudioModal({
                       </div>
                     ))
                   )}
+                  </div>
                 </div>
               )}
             </div>

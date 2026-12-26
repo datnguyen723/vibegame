@@ -30,6 +30,21 @@ service cloud.firestore {
       return isVerified() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'datnguyen7223@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isSafeCoverUrl(url) {
+      return url is string && url.size() <= 350000 && url.matches('^(https?://|/src/assets/|/api/covers/|data:image/(jpeg|jpg|png|webp);base64,).+');
+    }
+
+    function isSafeHttpUrl(url) {
+      return url is string && url.size() <= 500 && url.matches('^https?://.+');
+    }
+
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
@@ -77,6 +92,113 @@ service cloud.firestore {
         && data.lastPlayedAt is timestamp
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidCatalogGame(data, gameId) {
+      return data.keys().hasAll([
+          'id',
+          'slug',
+          'title',
+          'version',
+          'summary',
+          'category',
+          'controls',
+          'coverTheme',
+          'hasHtml',
+          'htmlChunkCount',
+          'plays',
+          'downloads',
+          'likes',
+          'featured',
+          'deleted',
+          'isCatalog',
+          'createdAtIso',
+          'updatedAtIso',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'slug',
+          'title',
+          'version',
+          'summary',
+          'category',
+          'controls',
+          'coverUrl',
+          'coverTheme',
+          'hasHtml',
+          'htmlOriginalName',
+          'htmlSizeBytes',
+          'htmlChunkCount',
+          'exeOriginalName',
+          'exeSizeBytes',
+          'externalDownloadUrl',
+          'plays',
+          'downloads',
+          'likes',
+          'featured',
+          'deleted',
+          'isCatalog',
+          'createdAtIso',
+          'updatedAtIso',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == gameId && isValidId(data.id)
+        && data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 80 && data.slug.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.version is string && data.version.size() >= 1 && data.version.size() <= 24
+        && data.summary is string && data.summary.size() <= 320
+        && data.category is string && data.category in ['Hành động', 'Giải đố', 'Arcade', 'Chiến thuật', 'Thư giãn', 'Khác']
+        && data.controls is string && data.controls.size() <= 180
+        && (!('coverUrl' in data) || isSafeCoverUrl(data.coverUrl))
+        && data.coverTheme is string && data.coverTheme.size() >= 1 && data.coverTheme.size() <= 40
+        && data.hasHtml is bool
+        && (!('htmlOriginalName' in data) || (data.htmlOriginalName is string && data.htmlOriginalName.size() <= 100))
+        && (!('htmlSizeBytes' in data) || (data.htmlSizeBytes is number && data.htmlSizeBytes >= 0 && data.htmlSizeBytes <= 60000000))
+        && data.htmlChunkCount is number && data.htmlChunkCount >= 0 && data.htmlChunkCount <= 100
+        && (!('exeOriginalName' in data) || (data.exeOriginalName is string && data.exeOriginalName.size() <= 100))
+        && (!('exeSizeBytes' in data) || (data.exeSizeBytes is number && data.exeSizeBytes >= 0 && data.exeSizeBytes <= 60000000))
+        && (!('externalDownloadUrl' in data) || isSafeHttpUrl(data.externalDownloadUrl))
+        && data.plays is number && data.plays >= 0 && data.plays <= 1000000000
+        && data.downloads is number && data.downloads >= 0 && data.downloads <= 1000000000
+        && data.likes is number && data.likes >= 0 && data.likes <= 1000000000
+        && data.featured is bool
+        && data.deleted is bool
+        && data.isCatalog is bool && data.isCatalog == true
+        && data.createdAtIso is string && data.createdAtIso.size() >= 10 && data.createdAtIso.size() <= 40
+        && data.updatedAtIso is string && data.updatedAtIso.size() >= 10 && data.updatedAtIso.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGameChunk(data, gameId) {
+      return data.keys().hasAll(['gameId', 'index', 'data', 'createdAt'])
+        && data.keys().hasOnly(['gameId', 'index', 'data', 'createdAt'])
+        && data.gameId is string && data.gameId == gameId && isValidId(data.gameId)
+        && data.index is number && data.index >= 0 && data.index < 100
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 300000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidGameComment(data, gameId, commentId) {
+      return data.keys().hasAll(['id', 'gameId', 'userId', 'author', 'content', 'createdAtIso', 'createdAt'])
+        && data.keys().hasOnly(['id', 'gameId', 'userId', 'author', 'content', 'createdAtIso', 'createdAt'])
+        && data.id is string && data.id == commentId && isValidId(data.id)
+        && data.gameId is string && data.gameId == gameId && isValidId(data.gameId)
+        && data.userId is string && data.userId == request.auth.uid
+        && data.author is string && data.author.size() >= 1 && data.author.size() <= 40
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 400
+        && data.createdAtIso is string && data.createdAtIso.size() >= 10 && data.createdAtIso.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    // Trusted admin role membership (no client writes)
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow write: if false;
     }
 
     // Private user profiles (PII isolated strictly to owner)
@@ -136,6 +258,94 @@ service cloud.firestore {
           ]);
 
         allow delete: if isValidId(userId) && isValidId(gameId) && isOwner(userId);
+      }
+    }
+
+    // Persistent public game catalog (survives Git pushes and serverless redeploys)
+    match /games/{gameId} {
+      allow get: if isValidId(gameId);
+      allow list: if resource.data.isCatalog == true || isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(gameId)
+        && isValidCatalogGame(incoming(), gameId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(gameId)
+        && isValidCatalogGame(incoming(), gameId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'slug',
+          'title',
+          'version',
+          'summary',
+          'category',
+          'controls',
+          'coverUrl',
+          'coverTheme',
+          'hasHtml',
+          'htmlOriginalName',
+          'htmlSizeBytes',
+          'htmlChunkCount',
+          'exeOriginalName',
+          'exeSizeBytes',
+          'externalDownloadUrl',
+          'plays',
+          'downloads',
+          'likes',
+          'featured',
+          'deleted',
+          'updatedAtIso',
+          'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(gameId);
+
+      // Chunked HTML builds
+      match /chunks/{chunkId} {
+        allow get: if isValidId(gameId) && isValidId(chunkId);
+        allow list: if resource.data.gameId == gameId;
+
+        allow create: if isAdmin()
+          && isValidId(gameId)
+          && isValidId(chunkId)
+          && isValidGameChunk(incoming(), gameId)
+          && exists(/databases/$(database)/documents/games/$(gameId))
+          && incoming().createdAt == request.time;
+
+        allow update: if isAdmin()
+          && isValidId(gameId)
+          && isValidId(chunkId)
+          && isValidGameChunk(incoming(), gameId)
+          && exists(/databases/$(database)/documents/games/$(gameId))
+          && incoming().gameId == existing().gameId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['index', 'data']);
+
+        allow delete: if isAdmin() && isValidId(gameId) && isValidId(chunkId);
+      }
+
+      // Persistent public comments
+      match /comments/{commentId} {
+        allow get: if isValidId(gameId) && isValidId(commentId);
+        allow list: if resource.data.gameId == gameId;
+
+        allow create: if isVerified()
+          && isValidId(gameId)
+          && isValidId(commentId)
+          && isValidGameComment(incoming(), gameId, commentId)
+          && exists(/databases/$(database)/documents/games/$(gameId))
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isValidId(gameId)
+          && isValidId(commentId)
+          && (isAdmin() || (isVerified() && existing().userId == request.auth.uid));
       }
     }
   }

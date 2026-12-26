@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AuthStatusResponse, GameCategory, GameComment, GameRecord } from './types';
-import { auth, signInWithGoogle, signOutPlayer } from './firebase';
+import { auth, listCloudGames, signInWithGoogle, signOutPlayer } from './firebase';
 import { formatNumber, formatShortDate } from './utils/format';
 import { GameCover } from './components/GameCover';
 import { GamePlayerModal } from './components/GamePlayerModal';
@@ -61,7 +61,7 @@ export default function App() {
   const [loadError, setLoadError] = useState('');
 
   const [platformFilter, setPlatformFilter] = useState<PlatformFilter>('all');
-  const [categoryFilter, setCategoryFilter] = useState<'all' | 'recommended' | GameCategory>('all');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | 'recommended' | GameCategory>('recommended');
   const [sortMode, setSortMode] = useState<SortMode>('newest');
   const [viewMode, setViewMode] = useState<ViewMode>(() => loadViewMode());
   const [query, setQuery] = useState('');
@@ -107,10 +107,54 @@ export default function App() {
   const fetchGames = useCallback(async () => {
     try {
       setLoadError('');
-      const res = await fetch('/api/games');
-      if (!res.ok) throw new Error('failed');
-      const data = await res.json();
-      setGames(Array.isArray(data?.games) ? data.games : []);
+      const [serverRes, cloudData] = await Promise.all([
+        fetch('/api/games')
+          .then(async (res) => (res.ok ? res.json() : null))
+          .catch(() => null),
+        listCloudGames().catch(() => ({ active: [] as GameRecord[], deletedIds: new Set<string>() })),
+      ]);
+
+      const serverGames: GameRecord[] = Array.isArray(serverRes?.games) ? serverRes.games : [];
+      if (!serverRes && cloudData.active.length === 0) {
+        throw new Error('failed');
+      }
+
+      const merged = new Map<string, GameRecord>();
+      for (const g of serverGames) {
+        if (cloudData.deletedIds.has(g.id)) continue;
+        merged.set(g.id, { ...g, inCloud: false });
+      }
+      for (const cg of cloudData.active) {
+        const local = merged.get(cg.id);
+        if (!local) {
+          merged.set(cg.id, cg);
+          continue;
+        }
+        const cloudNewer = (cg.updatedAt || cg.createdAt || '') >= (local.updatedAt || local.createdAt || '');
+        const base = cloudNewer ? cg : local;
+        merged.set(cg.id, {
+          ...base,
+          coverUrl: base.coverUrl || local.coverUrl || cg.coverUrl || null,
+          htmlFile: base.htmlFile || null,
+          exeFile: base.exeFile || local.exeFile || cg.exeFile || null,
+          externalDownloadUrl: base.externalDownloadUrl || null,
+          plays: Math.max(local.plays || 0, cg.plays || 0),
+          downloads: Math.max(local.downloads || 0, cg.downloads || 0),
+          likes: Math.max(local.likes || 0, cg.likes || 0),
+          comments: local.comments || [],
+          htmlChunkCount: cg.htmlChunkCount || 0,
+          inCloud: true,
+        });
+      }
+
+      const combined = Array.from(merged.values()).sort((a, b) => {
+        if (a.featured !== b.featured) return a.featured ? -1 : 1;
+        const aTime = a.updatedAt || a.createdAt || '';
+        const bTime = b.updatedAt || b.createdAt || '';
+        return bTime.localeCompare(aTime);
+      });
+
+      setGames(combined);
     } catch {
       setLoadError('Không thể tải danh sách game.');
     } finally {
@@ -211,13 +255,10 @@ export default function App() {
       return true;
     });
 
-    if (sortMode === 'plays') {
-      return [...list].sort((a, b) => (b.plays || 0) - (a.plays || 0));
-    }
-    if (sortMode === 'likes') {
-      return [...list].sort((a, b) => (b.likes || 0) - (a.likes || 0));
-    }
     return [...list].sort((a, b) => {
+      if (a.featured !== b.featured) return a.featured ? -1 : 1;
+      if (sortMode === 'plays') return (b.plays || 0) - (a.plays || 0);
+      if (sortMode === 'likes') return (b.likes || 0) - (a.likes || 0);
       const aTime = a.updatedAt || a.createdAt || '';
       const bTime = b.updatedAt || b.createdAt || '';
       return bTime.localeCompare(aTime);
@@ -304,7 +345,7 @@ export default function App() {
             href="#top"
             className="font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0"
           >
-            Vibegame by Dat
+            Office Game by Dat
           </a>
 
           <nav className="hidden sm:flex items-center gap-7 text-sm font-medium text-[#94A3B8]">
@@ -398,7 +439,7 @@ export default function App() {
             {!bannerFailed && (
               <img
                 src={BANNER_IMAGE}
-                alt="Kho game Vibegame by Dat"
+                alt="Kho game Office Game by Dat"
                 referrerPolicy="no-referrer"
                 onError={() => setBannerFailed(true)}
                 className="absolute inset-0 w-full h-full object-cover object-center"
@@ -415,7 +456,7 @@ export default function App() {
                   className="font-display font-bold tracking-tight text-white leading-[1.08] mt-1.5"
                   style={{ fontSize: 'clamp(1.75rem, 3.6vw, 2.75rem)', textWrap: 'balance' }}
                 >
-                  Vibegame by Dat
+                  Office Game by Dat
                 </h1>
                 <div className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-[#CBD5E1] tabular-nums">
                   <span>{games.length} game</span>
@@ -453,20 +494,6 @@ export default function App() {
                 <div className="space-y-0.5">
                   <button
                     type="button"
-                    onClick={() => setCategoryFilter('all')}
-                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-sm rounded-lg transition-colors cursor-pointer ${
-                      categoryFilter === 'all'
-                        ? 'bg-[#182235] text-white font-semibold border border-[#2D3F5F]'
-                        : 'text-[#94A3B8] hover:bg-[#121926] hover:text-white border border-transparent'
-                    }`}
-                  >
-                    <span className="truncate">Tất cả thể loại</span>
-                    <span className={`text-xs tabular-nums ${categoryFilter === 'all' ? 'text-[#CBD5E1]' : 'text-[#64748B]'}`}>
-                      {games.length}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => setCategoryFilter('recommended')}
                     className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-sm rounded-lg transition-colors cursor-pointer ${
                       categoryFilter === 'recommended'
@@ -477,6 +504,20 @@ export default function App() {
                     <span className="truncate">Đề xuất</span>
                     <span className={`text-xs tabular-nums ${categoryFilter === 'recommended' ? 'text-[#0B0F17]/75' : 'text-[#F59E0B]/70'}`}>
                       {stats.recommended}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCategoryFilter('all')}
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-sm rounded-lg transition-colors cursor-pointer ${
+                      categoryFilter === 'all'
+                        ? 'bg-[#182235] text-white font-semibold border border-[#2D3F5F]'
+                        : 'text-[#94A3B8] hover:bg-[#121926] hover:text-white border border-transparent'
+                    }`}
+                  >
+                    <span className="truncate">Tất cả thể loại</span>
+                    <span className={`text-xs tabular-nums ${categoryFilter === 'all' ? 'text-[#CBD5E1]' : 'text-[#64748B]'}`}>
+                      {games.length}
                     </span>
                   </button>
                   {categories.map((cat) => {
@@ -542,17 +583,6 @@ export default function App() {
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                   <button
                     type="button"
-                    onClick={() => setCategoryFilter('all')}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      categoryFilter === 'all'
-                        ? 'bg-[#2563EB] text-white'
-                        : 'bg-[#121926] text-[#CBD5E1] border border-[#222E44]'
-                    }`}
-                  >
-                    Tất cả thể loại
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => setCategoryFilter('recommended')}
                     className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       categoryFilter === 'recommended'
@@ -561,6 +591,17 @@ export default function App() {
                     }`}
                   >
                     Đề xuất
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCategoryFilter('all')}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      categoryFilter === 'all'
+                        ? 'bg-[#2563EB] text-white'
+                        : 'bg-[#121926] text-[#CBD5E1] border border-[#222E44]'
+                    }`}
+                  >
+                    Tất cả thể loại
                   </button>
                   {categories.map((cat) => (
                     <button
@@ -1018,7 +1059,9 @@ export default function App() {
         <CreatorStudioModal
           authStatus={authStatus}
           token={authToken}
+          user={user}
           games={games}
+          onSignIn={handleGoogleSignIn}
           onClose={() => setStudioOpen(false)}
           onAuthenticated={(newToken, username) => {
             setAuthToken(newToken);

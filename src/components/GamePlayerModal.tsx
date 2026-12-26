@@ -16,7 +16,10 @@ import {
 import type { User } from 'firebase/auth';
 import type { GameComment, GameRecord } from '../types';
 import {
+  addCloudComment,
+  getCloudGameHtml,
   getGameProgress,
+  listCloudComments,
   saveGameProgress,
   type UserProgressRecord,
 } from '../firebase';
@@ -53,6 +56,9 @@ export function GamePlayerModal({
   const [commentText, setCommentText] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [commentError, setCommentError] = useState('');
+  const [cloudHtml, setCloudHtml] = useState<string | null>(null);
+  const [loadingCloudHtml, setLoadingCloudHtml] = useState(false);
+  const [cloudComments, setCloudComments] = useState<GameComment[]>([]);
 
   // Cloud progress state for signed-in Gmail account
   const [progress, setProgress] = useState<UserProgressRecord | null>(null);
@@ -126,6 +132,44 @@ export function GamePlayerModal({
         // Ignore passive counter failure
       });
   }, [game.id, game.htmlFile, onPlayCounted]);
+
+  // Load cloud HTML build if available in Firestore (survives Git pushes & Vercel cold starts)
+  useEffect(() => {
+    setCloudHtml(null);
+    if (!game.htmlChunkCount || game.htmlChunkCount <= 0) {
+      setLoadingCloudHtml(false);
+      return;
+    }
+    let active = true;
+    setLoadingCloudHtml(true);
+    getCloudGameHtml(game.id)
+      .then((html) => {
+        if (!active) return;
+        setCloudHtml(html);
+      })
+      .finally(() => {
+        if (active) setLoadingCloudHtml(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [game.id, game.htmlChunkCount]);
+
+  // Load persistent comments from Firestore and merge with server comments
+  useEffect(() => {
+    let active = true;
+    setCloudComments([]);
+    listCloudComments(game.id)
+      .then((rows) => {
+        if (active) setCloudComments(rows);
+      })
+      .catch(() => {
+        // Ignore read failure
+      });
+    return () => {
+      active = false;
+    };
+  }, [game.id]);
 
   // Load saved progress from Firestore when signed in
   useEffect(() => {
@@ -309,25 +353,77 @@ export function GamePlayerModal({
     setSubmitting(true);
     setCommentError('');
     try {
+      let savedComment: GameComment | null = null;
+      if (user && user.emailVerified && game.inCloud) {
+        savedComment = await addCloudComment(user, game.id, trimmedAuthor, trimmedContent);
+      }
+
       const res = await fetch(`/api/games/${encodeURIComponent(game.id)}/comments`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ author: trimmedAuthor, content: trimmedContent }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
+      }).catch(() => null);
+
+      if (res && res.ok) {
+        const data = await res.json();
+        if (data?.comment) {
+          onCommentAdded(game.id, data.comment);
+          if (savedComment) {
+            setCloudComments((prev) => [savedComment!, ...prev]);
+          }
+          setCommentText('');
+          return;
+        }
+      }
+
+      if (savedComment) {
+        setCloudComments((prev) => [savedComment!, ...prev]);
+        setCommentText('');
+        return;
+      }
+
+      if (res && !res.ok) {
+        const data = await res.json().catch(() => null);
         setCommentError(data?.error || 'Không thể gửi bình luận.');
         return;
       }
-      if (data?.comment) {
-        onCommentAdded(game.id, data.comment);
-        setCommentText('');
-      }
+      setCommentError('Không thể gửi bình luận.');
     } catch {
       setCommentError('Lỗi kết nối.');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const mergedComments = (() => {
+    const map = new Map<string, GameComment>();
+    for (const c of game.comments) map.set(c.id, c);
+    for (const c of cloudComments) {
+      const dup = Array.from(map.values()).some(
+        (existing) =>
+          existing.author === c.author &&
+          existing.content === c.content &&
+          Math.abs(new Date(existing.createdAt).getTime() - new Date(c.createdAt).getTime()) < 15_000
+      );
+      if (!dup) map.set(c.id, c);
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+  })();
+
+  const handleDownloadHtml = () => {
+    onDownloadTriggered(game.id);
+    if (!cloudHtml) return;
+    const blob = new Blob([cloudHtml], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = game.htmlFile?.originalName || `${game.slug || game.id}.html`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const safeExternalUrl = isSafeHttpUrl(game.externalDownloadUrl) ? game.externalDownloadUrl : null;
@@ -439,15 +535,31 @@ export function GamePlayerModal({
                       : 'relative w-full h-[62dvh] sm:h-auto sm:aspect-[16/9] min-h-[360px] max-h-[72dvh] bg-[#0B0D10]'
                   }
                 >
-                  <iframe
-                    ref={iframeRef}
-                    key={frameKey}
-                    src={`/api/games/${encodeURIComponent(game.id)}/play-frame${frameKey > 0 ? `?r=${frameKey}` : ''}`}
-                    title={game.title}
-                    sandbox="allow-scripts allow-pointer-lock allow-forms"
-                    allow="autoplay; fullscreen"
-                    className="w-full h-full border-0 block bg-[#0B0D10]"
-                  />
+                  {loadingCloudHtml && !cloudHtml ? (
+                    <div className="w-full h-full flex items-center justify-center bg-[#0B0D10] text-xs text-[#94A3B8]">
+                      Đang tải game...
+                    </div>
+                  ) : cloudHtml ? (
+                    <iframe
+                      ref={iframeRef}
+                      key={`cloud-${frameKey}`}
+                      srcDoc={cloudHtml}
+                      title={game.title}
+                      sandbox="allow-scripts allow-pointer-lock allow-forms"
+                      allow="autoplay; fullscreen"
+                      className="w-full h-full border-0 block bg-[#0B0D10]"
+                    />
+                  ) : (
+                    <iframe
+                      ref={iframeRef}
+                      key={frameKey}
+                      src={`/api/games/${encodeURIComponent(game.id)}/play-frame${frameKey > 0 ? `?r=${frameKey}` : ''}`}
+                      title={game.title}
+                      sandbox="allow-scripts allow-pointer-lock allow-forms"
+                      allow="autoplay; fullscreen"
+                      className="w-full h-full border-0 block bg-[#0B0D10]"
+                    />
+                  )}
                 </div>
               </>
             ) : (
@@ -597,14 +709,25 @@ export function GamePlayerModal({
                 </button>
 
                 {game.htmlFile && (
-                  <a
-                    href={`/api/games/${encodeURIComponent(game.id)}/download/html`}
-                    onClick={() => onDownloadTriggered(game.id)}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#CBD5E1] bg-[#182234] hover:bg-[#243147] border border-[#243147] rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Tải .html ({formatBytes(game.htmlFile.sizeBytes)})</span>
-                  </a>
+                  cloudHtml ? (
+                    <button
+                      type="button"
+                      onClick={handleDownloadHtml}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#CBD5E1] bg-[#182234] hover:bg-[#243147] border border-[#243147] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Tải .html ({formatBytes(game.htmlFile.sizeBytes)})</span>
+                    </button>
+                  ) : (
+                    <a
+                      href={`/api/games/${encodeURIComponent(game.id)}/download/html`}
+                      onClick={() => onDownloadTriggered(game.id)}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#CBD5E1] bg-[#182234] hover:bg-[#243147] border border-[#243147] rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Tải .html ({formatBytes(game.htmlFile.sizeBytes)})</span>
+                    </a>
+                  )
                 )}
 
                 {game.htmlFile && game.exeFile && (
@@ -635,7 +758,7 @@ export function GamePlayerModal({
             {/* Comments */}
             <div className="lg:col-span-5 border-t lg:border-t-0 lg:border-l border-[#1E2A3F] pt-5 lg:pt-0 lg:pl-6">
               <h3 className="text-sm font-semibold text-[#F1F5F9] mb-3">
-                Bình luận ({game.comments.length})
+                Bình luận ({mergedComments.length})
               </h3>
               <form onSubmit={handleSubmitComment} className="space-y-2">
                 <input
@@ -668,10 +791,10 @@ export function GamePlayerModal({
               </form>
 
               <div className="mt-4 space-y-3 max-h-[200px] overflow-y-auto pr-1">
-                {game.comments.length === 0 ? (
+                {mergedComments.length === 0 ? (
                   <p className="text-xs text-[#64748B] py-2">Chưa có bình luận nào.</p>
                 ) : (
-                  game.comments.map((c) => (
+                  mergedComments.map((c) => (
                     <div key={c.id} className="pb-2.5 border-b border-[#1E2A3F] last:border-b-0">
                       <div className="flex items-center gap-2 text-xs">
                         <span className="font-semibold text-[#F1F5F9]">{c.author}</span>

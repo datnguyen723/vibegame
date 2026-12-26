@@ -576,9 +576,44 @@ app.post('/api/auth/login', (req, res) => {
 app.get('/api/games', (_req, res) => {
   const games = readGames().sort((a, b) => {
     if (a.featured !== b.featured) return a.featured ? -1 : 1;
-    return b.createdAt.localeCompare(a.createdAt);
+    const aTime = a.updatedAt || a.createdAt || '';
+    const bTime = b.updatedAt || b.createdAt || '';
+    return bTime.localeCompare(aTime);
   });
   res.json({ games });
+});
+
+app.get('/api/admin/export', requireAdmin, (_req, res) => {
+  const games = readGames().sort((a, b) => {
+    if (a.featured !== b.featured) return a.featured ? -1 : 1;
+    const aTime = a.updatedAt || a.createdAt || '';
+    const bTime = b.updatedAt || b.createdAt || '';
+    return bTime.localeCompare(aTime);
+  });
+  const htmlFiles: Record<string, string> = {};
+  for (const game of games) {
+    if (!game.htmlFile) continue;
+    const filePath = resolveReadableFile(UPLOAD_HTML_DIR, BUNDLED_HTML_DIR, game.htmlFile.fileName);
+    if (filePath) {
+      try {
+        htmlFiles[game.id] = fs.readFileSync(filePath, 'utf8');
+        continue;
+      } catch {
+        // Fall through to seed lookup
+      }
+    }
+    const seed = SEED_GAMES.find((s) => s.htmlFileName === game.htmlFile?.fileName);
+    if (seed) {
+      htmlFiles[game.id] = seed.htmlContent;
+    }
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    games,
+    htmlFiles,
+  });
 });
 
 app.get('/api/games/:id', (req, res) => {
